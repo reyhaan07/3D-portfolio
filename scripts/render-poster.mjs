@@ -28,7 +28,7 @@ page.on('pageerror', (e) => console.error('[pageerror]', e.message));
 await page.goto(`${origin}?quality=high&debug`);
 await page.waitForFunction(() => window.__rs, null, { timeout: 120000 });
 await page.addStyleTag({
-  content: '.hud,.topbar,.rail,main,.boot,.stage__scrim,.stage__poster{display:none!important}',
+  content: '.hud,.topbar,.rail,.dock,.cursor,main,.boot,.stage__scrim,.stage__poster{display:none!important}',
 });
 await page.evaluate(
   ({ scroll, warp }) => {

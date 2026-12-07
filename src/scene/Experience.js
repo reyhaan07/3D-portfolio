@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { loadAircraft } from './aircraft/loadAircraft.js';
 import { EngineExhaust } from './effects/EngineExhaust.js';
 import { ExhaustParticles, VortexRibbon } from './effects/Trails.js';
+import { Flares } from './effects/Flares.js';
 import { Sky, createSkyMaterial } from './world/Sky.js';
 import { CloudSea, CloudPuffs } from './world/Clouds.js';
 import { Dust, SpeedStreaks, DistantLights } from './world/Particles.js';
@@ -12,6 +13,15 @@ import { nextLowerTier } from '../quality.js';
 
 const damp = THREE.MathUtils.damp;
 const UP = new THREE.Vector3(0, 1, 0);
+const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+// Pilot inputs: how long each manoeuvre lasts and how soon it can be repeated.
+const MANEUVERS = {
+  roll: { duration: 1.25, cooldown: 1.4, label: 'BARREL ROLL' },
+  boost: { duration: 2.4, cooldown: 2.6, label: 'AFTERBURNER' },
+  flares: { duration: 1.2, cooldown: 1.6, label: 'FLARES' },
+};
 
 // Incommensurate frequencies so the flight never visibly repeats.
 function choreography(t, out) {
@@ -59,6 +69,17 @@ export class Experience {
     this.frameTimes = [];
     this.slowFrames = 0;
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, tier.maxPixelRatio);
+    // Interaction state.
+    this.steer = new THREE.Vector2();
+    this.steerTarget = new THREE.Vector2();
+    this.rollT = 1; // 0 → 1 while a barrel roll is in progress
+    this.rollDir = 1;
+    this.boost = 0; // 0 → 1 afterburner surge
+    this.boostT = 0;
+    this.shake = 0;
+    this.cooldowns = { roll: 0, boost: 0, flares: 0 };
+    this.activeManeuver = null;
+    this.maneuverTimer = 0;
   }
 
   async init() {
@@ -158,6 +179,8 @@ export class Experience {
     this.vortices = anchors.wingtips.map(() => new VortexRibbon(tier.particles > 0.5 ? 48 : 28));
     this.vortices.forEach((v) => scene.add(v.mesh));
     this._buildNavLights(anchors);
+    this.flares = new Flares();
+    scene.add(this.flares.group);
 
     this.pipeline = tier.post ? new Pipeline(renderer, scene, camera, tier) : null;
 
@@ -248,11 +271,11 @@ export class Experience {
     };
     const [l, r] = anchors.wingtips;
     this.navLights = {
-      left: make(new THREE.Color(4, 0.3, 0.2), l, 0.9),
-      right: make(new THREE.Color(0.3, 4, 0.8), r, 0.9),
-      tail: make(new THREE.Color(3, 3, 3), new THREE.Vector3(0, 0.3, 7.9), 0.7),
-      strobeL: make(new THREE.Color(8, 8, 8), l.clone().add(new THREE.Vector3(0, 0, 0.4)), 1.6),
-      strobeR: make(new THREE.Color(8, 8, 8), r.clone().add(new THREE.Vector3(0, 0, 0.4)), 1.6),
+      left: make(new THREE.Color(4, 0.3, 0.2), l, 0.55),
+      right: make(new THREE.Color(0.3, 4, 0.8), r, 0.55),
+      tail: make(new THREE.Color(3, 3, 3), new THREE.Vector3(0, 0.3, 7.9), 0.5),
+      strobeL: make(new THREE.Color(8, 8, 8), l.clone().add(new THREE.Vector3(0, 0, 0.4)), 1.15),
+      strobeR: make(new THREE.Color(8, 8, 8), r.clone().add(new THREE.Vector3(0, 0, 0.4)), 1.15),
     };
   }
 
@@ -263,6 +286,33 @@ export class Experience {
   setPointer(x, y) {
     if (this.reducedMotion) return;
     this.mouse.set(x, y);
+  }
+
+  /** Steering input in [-1, 1] (x: right, y: down), e.g. from the pointer or WASD. */
+  setSteer(x, y) {
+    this.steerTarget.set(THREE.MathUtils.clamp(x, -1, 1), THREE.MathUtils.clamp(y, -1, 1));
+  }
+
+  /**
+   * Triggers a manoeuvre: 'roll' (barrel roll), 'boost' (afterburner) or 'flares'.
+   * Returns false while that manoeuvre is still cooling down.
+   */
+  maneuver(name) {
+    const m = MANEUVERS[name];
+    if (!m || !this.aircraft || this.cooldowns[name] > 0) return false;
+    this.cooldowns[name] = m.cooldown;
+    this.activeManeuver = name;
+    this.maneuverTimer = m.duration;
+    if (name === 'roll') {
+      this.rollT = 0;
+      this.rollDir = this.steer.x > 0.15 ? -1 : this.steer.x < -0.15 ? 1 : Math.random() < 0.5 ? -1 : 1;
+    } else if (name === 'boost') {
+      this.boostT = m.duration;
+    } else if (name === 'flares') {
+      this.flares.salvo(6);
+      this.shake = Math.max(this.shake, 0.25);
+    }
+    return true;
   }
 
   resize() {
@@ -318,7 +368,19 @@ export class Experience {
 
     // Environment weights follow the scroll directly (already smoothed).
     this.env = shot;
-    this.travel += shot.speed * dt * motion;
+
+    // Manoeuvre timers.
+    for (const k in this.cooldowns) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
+    if (this.maneuverTimer > 0) {
+      this.maneuverTimer -= dt;
+      if (this.maneuverTimer <= 0) this.activeManeuver = null;
+    }
+    this.boostT = Math.max(0, this.boostT - dt);
+    this.boost = damp(this.boost, this.boostT > 0.35 ? 1 : 0, this.boostT > 0 ? 3.5 : 1.6, dt);
+    this.shake = damp(this.shake, this.boost * 0.6, 4, dt);
+    if (this.rollT < 1) this.rollT = Math.min(1, this.rollT + dt / MANEUVERS.roll.duration);
+
+    this.travel += shot.speed * (1 + this.boost * 0.9) * dt * motion;
 
     // Flight envelope glides more slowly so the jet flies, rather than jumps, to its new stage.
     const E = this.envelope;
@@ -328,6 +390,19 @@ export class Experience {
     this.jetPrev.copy(this.jetPos);
     this.jetPos.set(E.Cx + E.Ax * L.x, E.Cy + E.Ay * L.y, E.Cz + E.Az * L.z);
 
+    // Pilot steering: offsets the flight path; bank and pitch follow from the motion.
+    this.steer.x = damp(this.steer.x, this.steerTarget.x, 2.2, dt);
+    this.steer.y = damp(this.steer.y, this.steerTarget.y, 2.2, dt);
+    this.jetPos.x += this.steer.x * (3 + E.Ax * 0.4);
+    this.jetPos.y -= this.steer.y * (1.5 + E.Ay * 0.8);
+    // Afterburner: the jet surges ahead of the camera, then settles back.
+    this.jetPos.z -= this.boost * (6 + E.Az * 0.3);
+    // Barrel roll: a helix around the flight path.
+    const rollAngle = easeInOut(this.rollT) * Math.PI * 2 * this.rollDir;
+    const R = 1.6;
+    this.jetPos.x += Math.sin(rollAngle) * R * -this.rollDir;
+    this.jetPos.y += (1 - Math.cos(rollAngle)) * R;
+
     // Velocity / acceleration in the flight frame, smoothed.
     const inst = this._v.subVectors(this.jetPos, this.jetPrev).divideScalar(Math.max(dt, 1e-4));
     const prevVel = this._w.copy(this.vel);
@@ -336,7 +411,7 @@ export class Experience {
     this.accel.lerp(acc, 1 - Math.exp(-2.5 * dt));
 
     // Heading: true velocity is frame velocity plus airspeed toward -Z.
-    const air = shot.speed * motion + 1e-3;
+    const air = shot.speed * (1 + this.boost * 0.9) * motion + 1e-3;
     const dir = this._w.set(this.vel.x * 2.4, this.vel.y * 2.0, this.vel.z - air).normalize();
     this.forward.lerp(dir, 1 - Math.exp(-3 * dt)).normalize();
 
@@ -348,14 +423,14 @@ export class Experience {
     this._m.lookAt(new THREE.Vector3(), this.forward, UP); // rig +Z (tail) points opposite the heading
     this._q.setFromRotationMatrix(this._m);
     this.jetRig.quaternion.copy(this._q);
-    this.jetRig.rotateZ(this.roll);
+    this.jetRig.rotateZ(this.roll + rollAngle);
     this.jetRig.rotateX(this.pitch);
     this.jetRig.position.copy(this.jetPos);
     this.jetRig.position.y += Math.sin(this.time * 1.7) * 0.05; // turbulence
 
     // Throttle responds to the aircraft surging ahead or easing back.
     const surge = THREE.MathUtils.clamp(-this.vel.z * 0.09, -0.4, 0.5);
-    const tgt = THREE.MathUtils.clamp(0.62 + surge + (shot.speed - 50) * 0.01, 0.25, 1);
+    const tgt = THREE.MathUtils.clamp(0.62 + surge + (shot.speed - 50) * 0.01, 0.25, 1) + this.boost * 0.45;
     this.throttle = damp(this.throttle, tgt, 2, dt);
 
     this._updateCamera(dt, shot, warmup);
@@ -405,11 +480,17 @@ export class Experience {
     // Gentle handheld drift.
     cam.position.x += Math.sin(this.time * 0.5) * 0.12;
     cam.position.y += Math.sin(this.time * 0.37 + 1) * 0.1;
+    if (this.shake > 0.01 && !this.reducedMotion) {
+      const a = this.shake * 0.12;
+      cam.position.x += (Math.sin(this.time * 71) + Math.sin(this.time * 43)) * a;
+      cam.position.y += (Math.sin(this.time * 67 + 1) + Math.sin(this.time * 37)) * a;
+    }
     cam.lookAt(this.lookTarget);
     cam.rotateZ(THREE.MathUtils.degToRad(s.dutch) + this.roll * 0.06);
 
-    if (Math.abs(cam.fov - s.fov) > 0.01) {
-      cam.fov = s.fov;
+    const fov = s.fov + this.boost * 9;
+    if (Math.abs(cam.fov - fov) > 0.01) {
+      cam.fov = fov;
     }
     // Frame the jet beside the copy on wide screens; centre it on portrait screens.
     const fx = this.portrait ? 0 : s.frameX;
@@ -474,6 +555,8 @@ export class Experience {
       this._tip.copy(tip).applyMatrix4(this.jetRig.matrixWorld);
       this.vortices[i].update(dt, this._tip, s.speed, cam.position, 0.02 + g * 0.12);
     });
+    this.flares.update(dt, this.time, this.jetRig, this.vel, s.speed * (1 + this.boost * 0.9), cam, this.height || 800, this.pixelRatio);
+
     const blink = (this.time % 1.2) < 0.06;
     this.navLights.strobeL.visible = this.navLights.strobeR.visible = blink;
     this.navLights.tail.material.opacity = 0.6 + 0.4 * Math.sin(this.time * 3);
@@ -500,6 +583,12 @@ export class Experience {
     this._emitTelemetry(distToJet);
   }
 
+  _cooldownsNorm() {
+    const out = (this._cdNorm ||= {});
+    for (const k in this.cooldowns) out[k] = this.cooldowns[k] / MANEUVERS[k].cooldown;
+    return out;
+  }
+
   _emitTelemetry(dist) {
     if (!this.onTelemetry) return;
     const p = this._proj.copy(this.jetPos).project(this.camera);
@@ -514,12 +603,15 @@ export class Experience {
       altitude: 31000 + this.jetPos.y * 55 + Math.sin(this.flightTime * 0.05) * 400,
       speed: this.env.speed * 8.6 - this.vel.z * 6,
       heading: (heading + 360 + 270) % 360,
-      roll: (this.roll * 180) / Math.PI,
+      roll: (wrapAngle(this.roll + easeInOut(this.rollT) * Math.PI * 2 * this.rollDir) * 180) / Math.PI,
       pitch: (this.pitch * 180) / Math.PI + this.vel.y * 2,
-      g: 1 + Math.abs(this.roll) * 0.9 + this.accel.length() * 0.15,
+      g: 1 + Math.abs(this.roll) * 0.9 + this.accel.length() * 0.15 + Math.sin(Math.PI * this.rollT) * 3.2 + this.boost * 1.4,
       throttle: this.throttle,
       scroll: this.scroll,
       tier: this.tier.name,
+      maneuver: this.activeManeuver ? MANEUVERS[this.activeManeuver].label : null,
+      boost: this.boost,
+      cooldowns: this._cooldownsNorm(),
     });
   }
 
@@ -571,7 +663,7 @@ export class Experience {
     const parts = [
       this.sky, this.cloudSea, this.cloudPuffs, this.dust, this.streaks, this.distant,
       this.hangar, this.gates, this.radar, this.beacon, this.exhaust, this.particles,
-      this.aircraft, this.pipeline, ...(this.vortices || []),
+      this.aircraft, this.pipeline, this.flares, ...(this.vortices || []),
     ];
     parts.forEach((p) => p?.dispose?.());
     if (this.navLights) Object.values(this.navLights).forEach((s) => s.material.dispose());

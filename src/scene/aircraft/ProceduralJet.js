@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { loft, liftingSurface, clean } from './geometry.js';
-import { createSkinMaterial } from './panelMaterial.js';
-import { BRAND } from '../../config.js';
+import { loft, liftingSurface, clean, tag, rake, sectionAt, topAt } from './geometry.js';
+import { createSkinMaterial, PART } from './panelMaterial.js';
+import { createLivery, createHudTexture, createMfdTexture } from './livery.js';
+import { AIRCRAFT, BRAND } from '../../config.js';
 
 // A fifth-generation-style fighter built entirely from code: blended lofted
-// fuselage, chined nose, caret intakes, trapezoidal wings with LERX, canted twin
-// tails, all-moving stabilators, twin nozzles with petals, gold canopy and stores.
+// fuselage with a knife-edge chine, raked caret intakes, trapezoidal wings with
+// LERX and control surfaces, canted twin tails, all-moving stabilators, heat-tinted
+// twin nozzles, a gold-coated glass canopy over a lit cockpit, and stores.
 // Aircraft space: nose → -Z, up → +Y, right → +X. Length ≈ 16.5 units.
 
 function tailMarkingTexture() {
@@ -62,8 +64,11 @@ export function buildProceduralJet() {
   const disposables = [];
   const track = (x) => (disposables.push(x), x);
 
-  const skin = track(createSkinMaterial());
-  const darkSkin = track(createSkinMaterial({ color: 0x353b43, roughness: 0.45, lineStrength: 0.4 }));
+  const livery = createLivery();
+  track(livery.map);
+  const skin = track(createSkinMaterial({ livery }));
+  const darkSkin = track(createSkinMaterial({ color: 0x353b43, roughness: 0.45, lineStrength: 0.4, camo: 0.4 }));
+  const edgeMat = track(new THREE.MeshStandardMaterial({ color: 0x2a2f35, metalness: 0.45, roughness: 0.5, envMapIntensity: 1.1 }));
   const titanium = track(
     new THREE.MeshPhysicalMaterial({
       color: 0x6f6a66,
@@ -78,44 +83,73 @@ export function buildProceduralJet() {
   const cavity = track(new THREE.MeshStandardMaterial({ color: 0x050506, roughness: 0.9, metalness: 0.2, side: THREE.BackSide }));
 
   // ── Fuselage ────────────────────────────────────────────────────────────
-  const fuselage = loft(
-    [
-      { z: -8.6, w: 0.015, ht: 0.015, hb: 0.015, y: -0.02, n: 2.0 },
-      { z: -7.6, w: 0.3, ht: 0.24, hb: 0.2, y: -0.02, n: 2.1 },
-      { z: -6.3, w: 0.6, ht: 0.4, hb: 0.36, y: 0.0, n: 2.2 },
-      { z: -4.8, w: 0.82, ht: 0.52, hb: 0.46, y: 0.04, n: 2.4 },
-      { z: -3.2, w: 1.1, ht: 0.58, hb: 0.52, y: 0.02, n: 2.6 },
-      { z: -1.4, w: 1.55, ht: 0.6, hb: 0.56, y: 0.0, n: 2.9 },
+  const fuselageStations = [
+      { z: -8.6, w: 0.015, ht: 0.015, hb: 0.015, y: -0.02, n: 2.0, chine: 0 },
+      { z: -7.6, w: 0.28, ht: 0.24, hb: 0.19, y: -0.02, n: 2.0, chine: 0.14 },
+      { z: -6.3, w: 0.56, ht: 0.4, hb: 0.34, y: 0.0, n: 2.1, chine: 0.16 },
+      { z: -4.8, w: 0.78, ht: 0.52, hb: 0.45, y: 0.04, n: 2.3, chine: 0.13 },
+      { z: -3.2, w: 1.06, ht: 0.58, hb: 0.52, y: 0.02, n: 2.6, chine: 0.07 },
+      { z: -1.4, w: 1.55, ht: 0.6, hb: 0.56, y: 0.0, n: 2.9, chine: 0 },
       { z: 0.8, w: 1.72, ht: 0.56, hb: 0.6, y: 0.0, n: 3.1 },
       { z: 3.4, w: 1.74, ht: 0.5, hb: 0.56, y: 0.0, n: 3.1 },
       { z: 5.6, w: 1.62, ht: 0.44, hb: 0.5, y: 0.0, n: 3.0 },
       { z: 7.3, w: 1.42, ht: 0.38, hb: 0.44, y: 0.0, n: 2.9 },
-    ],
-    { radial: 64, rings: 110, capEnd: true },
-  );
+  ];
+  const fuselage = loft(fuselageStations, { radial: 72, rings: 120, capEnd: true });
 
   // Dorsal spine hump behind the canopy.
-  const spine = loft(
-    [
-      { z: -3.6, w: 0.05, ht: 0.02, hb: 0.02, y: 0.55, n: 2 },
-      { z: -2.4, w: 0.48, ht: 0.24, hb: 0.05, y: 0.56, n: 2.4 },
-      { z: 1.5, w: 0.62, ht: 0.2, hb: 0.05, y: 0.52, n: 2.6 },
-      { z: 5.5, w: 0.45, ht: 0.1, hb: 0.05, y: 0.42, n: 2.4 },
-      { z: 7.0, w: 0.3, ht: 0.02, hb: 0.02, y: 0.36, n: 2 },
-    ],
-    { radial: 40, rings: 50 },
-  );
-
-  // Caret intakes.
-  const intakeStations = [
-    { z: -3.3, w: 0.36, ht: 0.34, hb: 0.36, y: -0.14, n: 5 },
-    { z: -1.2, w: 0.42, ht: 0.38, hb: 0.4, y: -0.14, n: 5 },
-    { z: 1.8, w: 0.3, ht: 0.3, hb: 0.36, y: -0.12, n: 4 },
+  const spineStations = [
+    { z: -3.6, w: 0.05, ht: 0.02, hb: 0.02, y: 0.55, n: 2 },
+    { z: -2.4, w: 0.48, ht: 0.24, hb: 0.05, y: 0.56, n: 2.4 },
+    { z: 1.5, w: 0.62, ht: 0.2, hb: 0.05, y: 0.52, n: 2.6 },
+    { z: 5.5, w: 0.45, ht: 0.1, hb: 0.05, y: 0.42, n: 2.4 },
+    { z: 7.0, w: 0.3, ht: 0.02, hb: 0.02, y: 0.36, n: 2 },
   ];
-  const intakeR = loft(intakeStations, { radial: 28, rings: 20 });
-  intakeR.applyMatrix4(new THREE.Matrix4().makeRotationZ(-0.12).setPosition(1.2, 0, 0));
-  const intakeL = intakeR.clone().applyMatrix4(new THREE.Matrix4().makeScale(-1, 1, 1));
+  const spine = loft(spineStations, { radial: 40, rings: 50 });
+  // Height of the upper skin (fuselage or spine) at (x, z), used to seat the canopy.
+  const skinTop = (x, z) => {
+    let y = topAt(fuselageStations, x, z);
+    if (z > -3.6 && z < 7.0 && Math.abs(x) < sectionAt(spineStations, z).w) y = Math.max(y, topAt(spineStations, x, z));
+    return y;
+  };
+
+  // Caret intakes, raked in plan and side view, with a sharp lip and dark duct.
+  const intakeStations = [
+    { z: -3.3, w: 0.36, ht: 0.34, hb: 0.36, y: -0.14, n: 3.4 },
+    { z: -1.2, w: 0.42, ht: 0.38, hb: 0.4, y: -0.14, n: 3.4 },
+    { z: 1.8, w: 0.3, ht: 0.3, hb: 0.36, y: -0.12, n: 3.2 },
+  ];
+  const intakeRake = { zFront: -3.3, x0: 0, y0: -0.14, kx: 0.6, ky: -0.38, depth: 1.8 };
+  const intakeXf = new THREE.Matrix4().makeTranslation(1.2, 0, 0).multiply(new THREE.Matrix4().makeRotationZ(-0.12));
+  const mirrorX = new THREE.Matrix4().makeScale(-1, 1, 1);
+  const intakeR = rake(loft(intakeStations, { radial: 36, rings: 24 }), intakeRake).applyMatrix4(intakeXf);
+  const intakeL = intakeR.clone().applyMatrix4(mirrorX);
   flipWinding(intakeL);
+
+  // Lip: a thin tube around the raked mouth.
+  const ringSize = intakeR.userData.ringSize;
+  const ip = intakeR.attributes.position;
+  const lipPts = [];
+  for (let k = 0; k < ringSize; k++) {
+    if (k === ringSize / 2 - 1 || k === ringSize - 1) continue; // skip the duplicated seam points
+    lipPts.push(new THREE.Vector3(ip.getX(k), ip.getY(k), ip.getZ(k)));
+  }
+  const lipGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(lipPts, true), 72, 0.018, 6, true);
+  track(lipGeo);
+  // Duct: the same section, slightly inset and seen from inside, ending in a dark wall.
+  const ductStations = intakeStations.slice(0, 2).map((st) => ({ ...st, w: st.w * 0.93, ht: st.ht * 0.92, hb: st.hb * 0.92 }));
+  ductStations[1] = { ...ductStations[0], ...ductStations[1], z: -2.1 };
+  const ductGeo = rake(loft(ductStations, { radial: 36, rings: 10, capEnd: true }), intakeRake).applyMatrix4(intakeXf);
+  track(ductGeo);
+  for (const side of [-1, 1]) {
+    const lip = new THREE.Mesh(lipGeo, edgeMat);
+    const duct = new THREE.Mesh(ductGeo, cavity);
+    if (side < 0) {
+      lip.scale.x = -1;
+      duct.scale.x = -1;
+    }
+    group.add(lip, duct);
+  }
 
   // Wings.
   const wingDef = {
@@ -200,25 +234,27 @@ export function buildProceduralJet() {
   );
 
   const bodyGeo = mergeGeometries(
-    [fuselage, spine, intakeR, intakeL, wingR, wingL, lerxR, lerxL, stabR, stabL, tailR, tailL].map(clean),
+    [
+      tag(fuselage, PART.fuselage),
+      tag(spine, PART.spine),
+      tag(intakeR, PART.intake),
+      tag(intakeL, PART.intake),
+      tag(wingR, PART.wing),
+      tag(wingL, PART.wing),
+      tag(lerxR, PART.lerx),
+      tag(lerxL, PART.lerx),
+      tag(stabR, PART.stabilator),
+      tag(stabL, PART.stabilator),
+      tag(tailR, PART.fin),
+      tag(tailL, PART.fin),
+    ].map(clean),
   );
   const body = new THREE.Mesh(bodyGeo, skin);
   body.name = 'body';
   group.add(body);
 
-  const trimGeo = mergeGeometries([ventralR, ventralL].map(clean));
+  const trimGeo = mergeGeometries([tag(ventralR, PART.ventral), tag(ventralL, PART.ventral)].map(clean));
   group.add(new THREE.Mesh(trimGeo, darkSkin));
-
-  // Intake mouths (dark cavities).
-  const mouthGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.9, 20, 1, true);
-  mouthGeo.rotateX(Math.PI / 2);
-  for (const side of [-1, 1]) {
-    const m = new THREE.Mesh(mouthGeo, cavity);
-    m.scale.set(0.9, 0.95, 1);
-    m.position.set(side * 1.2, -0.14, -2.95);
-    group.add(m);
-  }
-  track(mouthGeo);
 
   // Nose probe.
   const probeGeo = new THREE.CylinderGeometry(0.012, 0.02, 0.9, 8);
@@ -228,45 +264,28 @@ export function buildProceduralJet() {
   group.add(probe);
   track(probeGeo);
 
-  // ── Canopy ──────────────────────────────────────────────────────────────
-  const canopyGeo = new THREE.SphereGeometry(1, 48, 24, 0, Math.PI * 2, 0, Math.PI / 2);
-  const canopyMat = track(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x3a2a12,
-      metalness: 1,
-      roughness: 0.22,
-      envMapIntensity: 1.4,
-      clearcoat: 0.6,
-      clearcoatRoughness: 0.12,
-      iridescence: 0.55,
-      iridescenceIOR: 1.5,
-    }),
-  );
-  const canopy = new THREE.Mesh(canopyGeo, canopyMat);
-  canopy.scale.set(0.5, 0.46, 2.15);
-  canopy.position.set(0, 0.36, -4.55);
-  canopy.name = 'canopy';
-  group.add(canopy);
-  track(canopyGeo);
-
-  const frameGeo = new THREE.TorusGeometry(1, 0.035, 8, 64);
-  frameGeo.rotateX(Math.PI / 2);
-  const frame = new THREE.Mesh(frameGeo, darkSkin);
-  frame.scale.set(0.5, 1, 2.15);
-  frame.position.copy(canopy.position);
-  group.add(frame);
-  const bowGeo = new THREE.TorusGeometry(1, 0.03, 8, 32, Math.PI);
-  const bow = new THREE.Mesh(bowGeo, darkSkin);
-  bow.scale.set(0.5, 0.46, 1);
-  bow.position.set(0, 0.36, -4.1);
-  group.add(bow);
-  track(frameGeo);
-  track(bowGeo);
+  // ── Canopy + cockpit ───────────────────────────────────────────────────
+  buildCockpit(group, track, { skinTop });
 
   // ── Engines ─────────────────────────────────────────────────────────────
-  const nozzleOuterGeo = new THREE.CylinderGeometry(0.47, 0.6, 1.25, 40, 1, true);
+  const nozzleOuterGeo = new THREE.CylinderGeometry(0.47, 0.6, 1.25, 48, 6, true);
   nozzleOuterGeo.rotateX(Math.PI / 2);
-  const petalGeo = new THREE.BoxGeometry(0.2, 0.03, 0.6);
+  const heatMetal = track(createHeatTintMetal());
+  const petalMat = track(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x4a4440,
+      metalness: 1,
+      roughness: 0.38,
+      envMapIntensity: 1.3,
+      iridescence: 0.6,
+      iridescenceIOR: 2.0,
+      iridescenceThicknessRange: [250, 520],
+    }),
+  );
+  const petalGeo = new THREE.BoxGeometry(0.17, 0.028, 0.62);
+  const sealGeo = new THREE.BoxGeometry(0.07, 0.02, 0.58);
+  const ringGeo = new THREE.TorusGeometry(0.3, 0.02, 6, 40);
+  const ringGeo2 = new THREE.TorusGeometry(0.16, 0.018, 6, 32);
   const turbineGeo = new THREE.CircleGeometry(0.46, 40);
   const turbineMat = track(
     new THREE.MeshBasicMaterial({ map: track(turbineTexture()), color: new THREE.Color(1, 1, 1), toneMapped: true }),
@@ -278,27 +297,36 @@ export function buildProceduralJet() {
   for (const side of [-1, 1]) {
     const n = new THREE.Group();
     n.position.set(side * 0.62, -0.02, 7.75);
-    const outer = new THREE.Mesh(nozzleOuterGeo, titanium);
+    const outer = new THREE.Mesh(nozzleOuterGeo, heatMetal);
     const inner = new THREE.Mesh(nozzleOuterGeo, nozzleInnerMat);
     inner.scale.setScalar(0.97);
     n.add(outer, inner);
-    for (let i = 0; i < 14; i++) {
-      const a = (i / 14) * Math.PI * 2;
-      const petal = new THREE.Mesh(petalGeo, titanium);
+    const petals = 18;
+    for (let i = 0; i < petals; i++) {
+      const a = (i / petals) * Math.PI * 2;
+      const petal = new THREE.Mesh(petalGeo, petalMat);
       petal.position.set(Math.cos(a) * 0.46, Math.sin(a) * 0.46, 0.55);
       petal.rotation.z = a + Math.PI / 2;
       petal.rotateX(-0.12);
-      n.add(petal);
+      const b = a + Math.PI / petals;
+      const seal = new THREE.Mesh(sealGeo, nozzleInnerMat);
+      seal.position.set(Math.cos(b) * 0.44, Math.sin(b) * 0.44, 0.55);
+      seal.rotation.z = b + Math.PI / 2;
+      seal.rotateX(-0.12);
+      n.add(petal, seal);
     }
     const turbine = new THREE.Mesh(turbineGeo, turbineMat);
     turbine.position.z = -0.2;
-    n.add(turbine);
+    // Afterburner flame holders silhouetted against the glowing turbine face.
+    const holder = new THREE.Mesh(ringGeo, nozzleInnerMat);
+    holder.position.z = -0.08;
+    const holder2 = new THREE.Mesh(ringGeo2, nozzleInnerMat);
+    holder2.position.z = -0.12;
+    n.add(turbine, holder, holder2);
     group.add(n);
     nozzles.push(n);
   }
-  track(nozzleOuterGeo);
-  track(petalGeo);
-  track(turbineGeo);
+  [nozzleOuterGeo, petalGeo, sealGeo, ringGeo, ringGeo2, turbineGeo].forEach(track);
 
   // ── Stores: pylons + missiles ──────────────────────────────────────────
   const storeMat = track(new THREE.MeshStandardMaterial({ color: 0x9ea3a8, metalness: 0.5, roughness: 0.45, envMapIntensity: 1.1 }));
@@ -348,6 +376,27 @@ export function buildProceduralJet() {
   }
   track(stripGeo);
 
+  // ── Wingtip navigation light lenses + blade antennas ─────────────────
+  const lensGeo = track(new THREE.SphereGeometry(0.06, 12, 8));
+  AIRCRAFT.wingtips.forEach(([x, y, z]) => {
+    const color = x < 0 ? new THREE.Color(3, 0.25, 0.15) : new THREE.Color(0.25, 3, 0.7);
+    const lens = new THREE.Mesh(lensGeo, track(new THREE.MeshBasicMaterial({ color })));
+    lens.scale.set(0.7, 0.6, 1.8);
+    lens.position.set(x + Math.sign(x) * 0.02, y, z);
+    group.add(lens);
+  });
+  const bladeGeo = track(new THREE.BoxGeometry(0.014, 0.14, 0.24));
+  for (const [x, y, z, flip] of [
+    [0, 0.8, 0.4, 1],
+    [0, -0.6, -3.0, -1],
+    [0, -0.6, 4.2, -1],
+  ]) {
+    const blade = new THREE.Mesh(bladeGeo, edgeMat);
+    blade.position.set(x, y, z);
+    blade.rotation.x = 0.45 * flip;
+    group.add(blade);
+  }
+
   // ── Tail markings ───────────────────────────────────────────────────────
   const markTex = track(tailMarkingTexture());
   const markMat = track(
@@ -396,4 +445,266 @@ function flipWinding(geometry) {
   }
   geometry.index.needsUpdate = true;
   geometry.computeVertexNormals();
+}
+
+/** Titanium nozzle shroud with the straw → bronze → blue heat bands of a hot exhaust. */
+function createHeatTintMetal() {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: 0x6f6a66,
+    metalness: 1,
+    roughness: 0.34,
+    envMapIntensity: 1.4,
+    iridescence: 0.3,
+    iridescenceIOR: 1.8,
+    iridescenceThicknessRange: [200, 600],
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHeatPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHeatPos = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vHeatPos;\n${NOISE_LITE}`)
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          // 0 at the engine face, 1 at the nozzle exit.
+          float t = smoothstep(-0.62, 0.62, vHeatPos.z);
+          t += (hashLite(floor(atan(vHeatPos.y, vHeatPos.x) * 9.0)) - 0.5) * 0.06;
+          vec3 base = diffuseColor.rgb;
+          vec3 straw = vec3(0.66, 0.52, 0.3);
+          vec3 bronze = vec3(0.52, 0.3, 0.26);
+          vec3 violet = vec3(0.34, 0.26, 0.48);
+          vec3 blue = vec3(0.24, 0.34, 0.56);
+          vec3 burnt = vec3(0.17, 0.16, 0.17);
+          vec3 c = mix(base, straw, smoothstep(0.25, 0.42, t));
+          c = mix(c, bronze, smoothstep(0.42, 0.56, t));
+          c = mix(c, violet, smoothstep(0.56, 0.68, t));
+          c = mix(c, blue, smoothstep(0.68, 0.8, t));
+          c = mix(c, burnt, smoothstep(0.84, 0.98, t));
+          diffuseColor.rgb = c;
+        }`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'heat-tint-v1';
+  return mat;
+}
+
+const NOISE_LITE = /* glsl */ `
+float hashLite(float p) { p = fract(p * .1031); p *= p + 33.33; p *= p + p; return fract(p); }
+`;
+
+/**
+ * Teardrop canopy with a gold (indium-tin-oxide style) coating, seated on the skin,
+ * with a sill, a canopy bow and a lit cockpit inside: deck, ejection seat, pilot,
+ * glare shield, multi-function displays and a HUD combiner.
+ */
+function buildCockpit(group, track, { skinTop }) {
+  const canopyStations = [
+    { z: -6.95, w: 0.04, ht: 0.03, hb: 0.3, y: 0.3, n: 2.2 },
+    { z: -6.2, w: 0.34, ht: 0.22, hb: 0.3, y: 0.32, n: 2.2 },
+    { z: -5.2, w: 0.46, ht: 0.44, hb: 0.3, y: 0.34, n: 2.2 },
+    { z: -4.2, w: 0.5, ht: 0.54, hb: 0.3, y: 0.34, n: 2.2 },
+    { z: -3.2, w: 0.48, ht: 0.5, hb: 0.3, y: 0.34, n: 2.2 },
+    { z: -2.2, w: 0.38, ht: 0.4, hb: 0.3, y: 0.36, n: 2.2 },
+    { z: -1.5, w: 0.2, ht: 0.22, hb: 0.3, y: 0.4, n: 2.2 },
+  ];
+  const canopyTop = (x, z) => topAt(canopyStations, x, z);
+
+  // Where the canopy meets the skin: for each z, the |x| at which they intersect.
+  const sillX = (z) => {
+    const w = sectionAt(canopyStations, z).w;
+    if (canopyTop(0, z) <= skinTop(0, z)) return 0;
+    let lo = 0;
+    let hi = w;
+    for (let i = 0; i < 24; i++) {
+      const mid = (lo + hi) / 2;
+      if (canopyTop(mid, z) > skinTop(mid, z)) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  // Glass.
+  const glass = track(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x120e08,
+      metalness: 0,
+      roughness: 0.04,
+      transparent: true,
+      opacity: 0.42,
+      premultipliedAlpha: true,
+      depthWrite: false,
+      envMapIntensity: 2.4,
+      clearcoat: 1,
+      clearcoatRoughness: 0.03,
+      ior: 1.7,
+      specularIntensity: 1,
+      specularColor: new THREE.Color(1.0, 0.76, 0.4),
+      iridescence: 0.55,
+      iridescenceIOR: 1.45,
+      iridescenceThicknessRange: [180, 420],
+    }),
+  );
+  glass.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <opaque_fragment>',
+        `{
+          // Reflections stay at full strength; only the glass's own tint is see-through,
+          // and the glass turns mirror-like at grazing angles.
+          float fres = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0), 3.0);
+          float a = mix(diffuseColor.a, 0.94, fres);
+          gl_FragColor = vec4(outgoingLight - totalDiffuse * (1.0 - a), a);
+        }`,
+      )
+      .replace('#include <premultiplied_alpha_fragment>', '');
+  };
+  glass.customProgramCacheKey = () => 'canopy-glass-v1';
+  const canopyGeo = track(loft(canopyStations, { radial: 56, rings: 64 }));
+  const canopy = new THREE.Mesh(canopyGeo, glass);
+  canopy.name = 'canopy';
+  canopy.renderOrder = 2;
+  group.add(canopy);
+
+  const frameMat = track(new THREE.MeshStandardMaterial({ color: 0x23272c, metalness: 0.6, roughness: 0.45, envMapIntensity: 1.2 }));
+
+  // Sill: follows the canopy / skin intersection on both sides.
+  const sillPts = [];
+  for (let i = 0; i <= 60; i++) {
+    const z = THREE.MathUtils.lerp(-6.85, -2.0, i / 60);
+    const x = sillX(z);
+    if (x > 0.01) sillPts.push(new THREE.Vector3(x, skinTop(x, z) + 0.006, z));
+  }
+  if (sillPts.length > 3) {
+    const sillGeo = track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(sillPts), 80, 0.014, 6, false));
+    for (const side of [-1, 1]) {
+      const sill = new THREE.Mesh(sillGeo, frameMat);
+      sill.scale.x = side;
+      group.add(sill);
+    }
+  }
+
+  // Canopy bow between windscreen and canopy.
+  {
+    const z = -5.6;
+    const { w, ht, y, n } = sectionAt(canopyStations, z);
+    const e = 2 / n;
+    const pts = [];
+    for (let i = 0; i <= 40; i++) {
+      const th = (i / 40) * Math.PI;
+      const px = 1.003 * w * Math.sign(Math.cos(th)) * Math.abs(Math.cos(th)) ** e;
+      const py = y + 1.003 * ht * Math.sin(th) ** e;
+      if (py > skinTop(px, z) - 0.01) pts.push(new THREE.Vector3(px, py, z));
+    }
+    if (pts.length > 3) {
+      const bowGeo = track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 40, 0.016, 6, false));
+      group.add(new THREE.Mesh(bowGeo, frameMat));
+    }
+  }
+
+  // Cockpit deck: a dark surface hugging the skin inside the canopy footprint.
+  {
+    const zs = -6.55;
+    const ze = -2.7;
+    const nz = 28;
+    const nx = 10;
+    const pos = [];
+    const idx = [];
+    for (let i = 0; i <= nz; i++) {
+      const z = THREE.MathUtils.lerp(zs, ze, i / nz);
+      const hw = sillX(z) * 0.97;
+      for (let j = 0; j <= nx; j++) {
+        const x = THREE.MathUtils.lerp(-hw, hw, j / nx);
+        pos.push(x, skinTop(x, z) + 0.008, z);
+      }
+    }
+    for (let i = 0; i < nz; i++) {
+      for (let j = 0; j < nx; j++) {
+        const a = i * (nx + 1) + j;
+        const b = a + 1;
+        const c = a + nx + 1;
+        const d = c + 1;
+        idx.push(a, c, b, b, c, d);
+      }
+    }
+    const deckGeo = new THREE.BufferGeometry();
+    deckGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    deckGeo.setIndex(idx);
+    deckGeo.computeVertexNormals();
+    track(deckGeo);
+    const deckMat = track(new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.85, metalness: 0.2 }));
+    group.add(new THREE.Mesh(deckGeo, deckMat));
+  }
+
+  const interior = track(new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.7, metalness: 0.3 }));
+  const suit = track(new THREE.MeshStandardMaterial({ color: 0x3b4034, roughness: 0.85, metalness: 0.0 }));
+  const helmetMat = track(new THREE.MeshPhysicalMaterial({ color: 0x8b9097, roughness: 0.35, metalness: 0.1, clearcoat: 0.8, clearcoatRoughness: 0.2 }));
+  const visorMat = track(
+    new THREE.MeshPhysicalMaterial({ color: 0x2a1c08, metalness: 1, roughness: 0.08, iridescence: 0.6, iridescenceIOR: 1.6, envMapIntensity: 2 }),
+  );
+
+  const seatZ = -3.95;
+  const deckY = skinTop(0, seatZ);
+
+  // Ejection seat: headrest and back.
+  const headrestGeo = track(new THREE.BoxGeometry(0.2, 0.16, 0.07));
+  const headrest = new THREE.Mesh(headrestGeo, interior);
+  headrest.position.set(0, deckY + 0.16, seatZ + 0.06);
+  headrest.rotation.x = -0.25;
+  group.add(headrest);
+
+  // Pilot: shoulders, helmet and gold visor.
+  const shouldersGeo = track(new THREE.CapsuleGeometry(0.06, 0.2, 4, 10));
+  const shoulders = new THREE.Mesh(shouldersGeo, suit);
+  shoulders.rotation.z = Math.PI / 2;
+  shoulders.position.set(0, deckY + 0.04, seatZ - 0.08);
+  group.add(shoulders);
+  const helmetGeo = track(new THREE.SphereGeometry(0.075, 20, 14));
+  const helmet = new THREE.Mesh(helmetGeo, helmetMat);
+  helmet.scale.set(0.95, 1.05, 1.08);
+  helmet.position.set(0, deckY + 0.17, seatZ - 0.1);
+  group.add(helmet);
+  const visorGeo = track(new THREE.SphereGeometry(0.078, 20, 10, Math.PI * 1.12, Math.PI * 0.76, Math.PI * 0.32, Math.PI * 0.3));
+  const visor = new THREE.Mesh(visorGeo, visorMat);
+  visor.scale.copy(helmet.scale);
+  visor.position.copy(helmet.position);
+  group.add(visor);
+
+  // Glare shield with the HUD on top and the displays below.
+  const shieldZ = -5.42;
+  const shieldY = skinTop(0, shieldZ);
+  const shieldGeo = track(new THREE.BoxGeometry(0.42, 0.1, 0.36));
+  const shield = new THREE.Mesh(shieldGeo, interior);
+  shield.position.set(0, shieldY + 0.04, shieldZ);
+  group.add(shield);
+
+  const mfdTex = track(createMfdTexture());
+  const mfdMat = track(new THREE.MeshBasicMaterial({ map: mfdTex, color: new THREE.Color(1.6, 1.6, 1.6) }));
+  const mfdGeo = track(new THREE.PlaneGeometry(0.4, 0.1));
+  const mfd = new THREE.Mesh(mfdGeo, mfdMat);
+  mfd.position.set(0, shieldY + 0.035, shieldZ + 0.185);
+  mfd.rotation.x = -0.35;
+  group.add(mfd);
+
+  const hudTex = track(createHudTexture());
+  const hudMat = track(
+    new THREE.MeshBasicMaterial({
+      map: hudTex,
+      color: new THREE.Color(0.5, 1.8, 0.9),
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const hudGeo = track(new THREE.PlaneGeometry(0.13, 0.13));
+  const hud = new THREE.Mesh(hudGeo, hudMat);
+  hud.position.set(0, shieldY + 0.15, shieldZ + 0.12);
+  hud.rotation.x = -0.3;
+  hud.renderOrder = 1;
+  group.add(hud);
+
+  return { canopy, hud };
 }

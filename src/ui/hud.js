@@ -23,7 +23,25 @@ export function createHud() {
     horizon: q('horizon'),
     rail: q('rail'),
     sector: q('sector'),
+    alert: q('alert'),
+    sweep: q('sweep'),
   };
+  const cooldownEls = [...document.querySelectorAll('.dock [data-action]')];
+  let lastManeuver = null;
+  let alertTimer = 0;
+  let hoverLock = false;
+  // Latest on-screen position of the jet, for pointer lock-on.
+  const jet = { x: 0, y: 0, size: 0, visible: false };
+
+  function flashAlert(text) {
+    if (!el.alert) return;
+    el.alert.textContent = text;
+    el.alert.classList.remove('is-on');
+    void el.alert.offsetWidth;
+    el.alert.classList.add('is-on');
+    clearTimeout(alertTimer);
+    alertTimer = setTimeout(() => el.alert.classList.remove('is-on'), 1600);
+  }
   const navLinks = [...document.querySelectorAll('[data-nav]')];
 
   const tickClock = () => {
@@ -42,16 +60,37 @@ export function createHud() {
     const idx = Math.round(scroll);
     el.rail.style.transform = `scaleX(${Math.min(1, scroll / (SECTORS.length - 1))})`;
     if (idx === lastSection) return;
+    const first = lastSection < 0;
     lastSection = idx;
+    if (!first && el.sweep) {
+      el.sweep.dataset.label = `SECTOR ${String(idx + 1).padStart(2, '0')} · ${SECTORS[idx] ?? ''}`;
+      el.sweep.classList.remove('is-on');
+      void el.sweep.offsetWidth;
+      el.sweep.classList.add('is-on');
+    }
     el.sector.textContent = `SECTOR ${String(idx + 1).padStart(2, '0')} · ${SECTORS[idx] ?? ''}`;
-    el.mode.textContent = MODES[idx] ?? 'CRUISE';
+    if (!lastManeuver) el.mode.textContent = MODES[idx] ?? 'CRUISE';
     navLinks.forEach((a) => a.classList.toggle('is-active', Number(a.dataset.nav) === idx));
-    el.root.classList.toggle('is-locked', idx === 3);
+    el.root.classList.toggle('is-locked', idx === 3 || hoverLock);
     el.root.classList.toggle('is-hidden-reticle', idx === 1);
   }
 
   function update(t) {
     setSection(t.scroll);
+    jet.x = t.x;
+    jet.y = t.y;
+    jet.size = t.size;
+    jet.visible = t.visible;
+    if (t.maneuver !== lastManeuver) {
+      lastManeuver = t.maneuver;
+      if (t.maneuver) {
+        flashAlert(t.maneuver);
+        el.mode.textContent = t.maneuver;
+      } else {
+        el.mode.textContent = MODES[lastSection] ?? 'CRUISE';
+      }
+    }
+    el.root.classList.toggle('is-burner', t.boost > 0.2);
     // Reticle follows every frame (smoothed); text readouts every 4th frame.
     reticle.x += (t.x - reticle.x) * 0.25;
     reticle.y += (t.y - reticle.y) * 0.25;
@@ -74,7 +113,17 @@ export function createHud() {
     el.thr.textContent = `${Math.round(t.throttle * 100)}%`;
     el.g.textContent = t.g.toFixed(1);
     el.bank.textContent = `${Math.round(t.roll)}°`;
+    for (const b of cooldownEls) {
+      const cd = t.cooldowns?.[b.dataset.action];
+      if (cd !== undefined) b.style.setProperty('--cd', cd.toFixed(3));
+    }
   }
 
-  return { update, setSection };
+  function setHoverLock(on) {
+    hoverLock = on;
+    el.root.classList.toggle('is-locked', lastSection === 3 || on);
+    el.root.classList.toggle('is-hover-lock', on);
+  }
+
+  return { update, setSection, setHoverLock, flashAlert, jet };
 }
