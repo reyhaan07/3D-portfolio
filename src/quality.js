@@ -1,10 +1,13 @@
 // Device capability detection. Runs before three.js is downloaded so that
 // devices that cannot run the scene never pay for it.
 
+// minPixelRatio is the floor adaptive quality may drop the resolution to before
+// it gives up whole effects instead. lite = cheaper noise in the sky and clouds.
 const TIERS = {
   high: {
     name: 'high',
     maxPixelRatio: 1.75,
+    minPixelRatio: 1,
     shadows: 2048,
     post: true,
     dof: true,
@@ -16,6 +19,7 @@ const TIERS = {
   medium: {
     name: 'medium',
     maxPixelRatio: 1.25,
+    minPixelRatio: 0.85,
     shadows: 1024,
     post: true,
     dof: false,
@@ -24,9 +28,26 @@ const TIERS = {
     particles: 0.55,
     clouds: 42,
   },
+  // Phones and tablets. No post-processing, so the canvas gets the GPU's own
+  // multisample antialiasing (nearly free on mobile tile-based GPUs) and no film
+  // grain; a sharper resolution than medium; no shadow pass; cheaper noise.
+  mobile: {
+    name: 'mobile',
+    maxPixelRatio: 1.5,
+    minPixelRatio: 1,
+    shadows: 0,
+    post: false,
+    dof: false,
+    heat: false,
+    bloomScale: 0.3,
+    particles: 0.45,
+    clouds: 30,
+    lite: true,
+  },
   low: {
     name: 'low',
     maxPixelRatio: 1,
+    minPixelRatio: 0.75,
     shadows: 0,
     post: false,
     dof: false,
@@ -34,6 +55,7 @@ const TIERS = {
     bloomScale: 0.3,
     particles: 0.28,
     clouds: 20,
+    lite: true,
   },
 };
 
@@ -88,12 +110,17 @@ export function detectQuality() {
   if (saveData) score -= 2;
   if (gl.maxTex < 4096) score -= 1;
 
-  const name = score >= 2.5 ? 'high' : score >= 1.5 ? 'medium' : 'low';
+  // Touch-first devices (phones, tablets) get the mobile profile: their screens
+  // are dense enough that an upscaled, un-antialiased post-processed image looks
+  // jagged and grainy, and their GPUs are fill-rate bound.
+  const touchFirst = coarse && !matchMedia('(any-pointer: fine)').matches;
+  let name = score >= 2.5 ? 'high' : score >= 1.5 ? 'medium' : 'low';
+  if (touchFirst) name = score >= 1 ? 'mobile' : 'low';
   return { tier: { ...TIERS[name] }, reason: 'auto', reducedMotion };
 }
 
 export function nextLowerTier(tier) {
   if (tier.name === 'high') return { ...TIERS.medium };
-  if (tier.name === 'medium') return { ...TIERS.low };
+  if (tier.name === 'medium' || tier.name === 'mobile') return { ...TIERS.low };
   return null;
 }

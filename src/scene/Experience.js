@@ -12,6 +12,7 @@ import { blendShot, SHOTS } from './shots.js';
 import { nextLowerTier } from '../quality.js';
 
 const damp = THREE.MathUtils.damp;
+const FLARE_GLOW = new THREE.Color(0xffa860);
 const UP = new THREE.Vector3(0, 1, 0);
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -68,6 +69,7 @@ export class Experience {
     this.disposed = false;
     this.frameTimes = [];
     this.slowFrames = 0;
+    this.settleFrames = 0;
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, tier.maxPixelRatio);
     // Interaction state.
     this.steer = new THREE.Vector2();
@@ -113,7 +115,7 @@ export class Experience {
     camera.position.set(0, 3.5, 18);
 
     // Sky + reflections.
-    this.sky = new Sky();
+    this.sky = new Sky({ lite: !!tier.lite });
     scene.add(this.sky.mesh);
     this._buildEnvironmentMap();
 
@@ -140,11 +142,14 @@ export class Experience {
     scene.add(this.rim, this.rim.target);
     this.under = new THREE.DirectionalLight(0x6b7a90, 0.5); // bounce from the cloud deck
     this.under.position.set(0, -1, 0.2);
+    // Burning flares borrow this light rather than adding one of their own: an
+    // extra light would add its cost to every lit pixel even when no flare burns.
+    this.underBase = { color: this.under.color.clone(), intensity: this.under.intensity, position: this.under.position.clone() };
     scene.add(this.under, this.under.target);
 
     // World.
-    this.cloudSea = new CloudSea();
-    this.cloudPuffs = new CloudPuffs(tier.clouds);
+    this.cloudSea = new CloudSea({ lite: !!tier.lite });
+    this.cloudPuffs = new CloudPuffs(tier.clouds, { lite: !!tier.lite });
     this.dust = new Dust(Math.round(1800 * tier.particles));
     this.streaks = new SpeedStreaks(Math.round(70 * tier.particles));
     this.distant = new DistantLights(Math.round(30 + 30 * tier.particles));
@@ -315,9 +320,13 @@ export class Experience {
     return true;
   }
 
-  resize() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+  resize(force = false) {
+    const w = this.canvas.clientWidth || window.innerWidth;
+    const h = this.canvas.clientHeight || window.innerHeight;
+    // Mobile browsers fire resize as the URL bar slides in and out while
+    // scrolling; the canvas is sized to the large viewport, so those are no-ops
+    // here instead of reallocating every render target mid-scroll.
+    if (!force && w === this.width && h === this.height) return;
     this.width = w;
     this.height = h;
     this.renderer.setPixelRatio(this.pixelRatio);
@@ -556,6 +565,14 @@ export class Experience {
       this.vortices[i].update(dt, this._tip, s.speed, cam.position, 0.02 + g * 0.12);
     });
     this.flares.update(dt, this.time, this.jetRig, this.vel, s.speed * (1 + this.boost * 0.9), cam, this.height || 800, this.pixelRatio);
+    // Flare glow: swing the cloud-bounce light round to shine from the burning
+    // flares, warm and flickering, then let it settle back.
+    const glow = this.flares.glow;
+    const ub = this.underBase;
+    this.under.color.copy(ub.color).lerp(FLARE_GLOW, Math.min(1, glow * 1.5));
+    this.under.intensity = ub.intensity + glow * 6;
+    if (glow > 0) this.under.position.copy(ub.position).lerp(this.flares.glowCentre, Math.min(1, glow * 3));
+    else this.under.position.copy(ub.position);
 
     const blink = (this.time % 1.2) < 0.06;
     this.navLights.strobeL.visible = this.navLights.strobeR.visible = blink;
@@ -615,25 +632,61 @@ export class Experience {
     });
   }
 
-  // Adaptive quality: drop pixel ratio first, then effects, then a whole tier.
+  // Adaptive quality: average 90 frames; while they run slower than 40 fps, shed
+  // one thing at a time (see _shed).
   _adapt(raw) {
     if (raw > 0.5) return; // tab switch / hitch, ignore
+    if (this.settleFrames > 0) {
+      this.settleFrames--; // let a shader rebuild or resize pass before judging again
+      return;
+    }
     this.frameTimes.push(raw);
     if (this.frameTimes.length < 90) return;
     const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
     this.frameTimes.length = 0;
     if (avg > 1 / 40) {
       this.slowFrames++;
-      if (this.pixelRatio > 0.8) {
-        this.pixelRatio = Math.max(0.75, this.pixelRatio - 0.2);
-        this.resize();
-      } else if (this.slowFrames > 4) {
-        const lower = nextLowerTier(this.tier);
-        if (lower) this._downgrade(lower);
-      }
+      this._shed();
+      this.settleFrames = 20;
     } else {
       this.slowFrames = Math.max(0, this.slowFrames - 1);
     }
+  }
+
+  // One step down each time a window of frames runs slow, cheapest losses first:
+  // shadows, then the lens pass, then resolution (only down to the tier's floor,
+  // below which the image turns soft and blocky), then a whole tier.
+  _shed() {
+    if (this.renderer.shadowMap.enabled) {
+      this._disableShadows();
+      return;
+    }
+    if (this.pipeline?.lens) {
+      this.pipeline.removeLens();
+      return;
+    }
+    const floor = this.tier.minPixelRatio ?? 0.75;
+    if (this.pixelRatio > floor + 0.01) {
+      this.pixelRatio = Math.max(floor, this.pixelRatio - 0.25);
+      this.resize(true);
+      return;
+    }
+    if (this.slowFrames > 2) {
+      const lower = nextLowerTier(this.tier);
+      if (lower) this._downgrade(lower);
+    }
+  }
+
+  _disableShadows() {
+    this.renderer.shadowMap.enabled = false;
+    this.sun.castShadow = false;
+    this.sun.shadow.map?.dispose();
+    this.sun.shadow.map = null;
+    // Lit materials bake the shadow setup into their shader; rebuild them.
+    this.scene.traverse((o) => {
+      if (!o.material) return;
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => (m.needsUpdate = true));
+    });
   }
 
   _downgrade(tier) {
@@ -642,16 +695,12 @@ export class Experience {
       this.pipeline.dispose();
       this.pipeline = null;
     }
-    if (!tier.shadows && this.renderer.shadowMap.enabled) {
-      this.renderer.shadowMap.enabled = false;
-      this.sun.castShadow = false;
-      this.sun.shadow.map?.dispose();
-      this.sun.shadow.map = null;
-    }
+    if (!tier.shadows && this.renderer.shadowMap.enabled) this._disableShadows();
     this.cloudPuffs.mesh.geometry.instanceCount = Math.min(this.cloudPuffs.mesh.geometry.instanceCount, tier.clouds);
     this.slowFrames = 0;
-    this.pixelRatio = Math.min(this.pixelRatio + 0.25, tier.maxPixelRatio);
-    this.resize();
+    // A cheaper tier buys back a little resolution, never beyond the screen's own.
+    this.pixelRatio = Math.min(this.pixelRatio + 0.25, tier.maxPixelRatio, window.devicePixelRatio || 1);
+    this.resize(true);
   }
 
   dispose() {

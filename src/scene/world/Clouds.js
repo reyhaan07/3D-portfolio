@@ -9,7 +9,7 @@ const Z_MIN = -700;
 const Z_RANGE = 820;
 
 export class CloudSea {
-  constructor() {
+  constructor({ lite = false } = {}) {
     this.uniforms = {
       uTravel: { value: 0 },
       uTime: { value: 0 },
@@ -25,6 +25,7 @@ export class CloudSea {
     };
     const makeMat = (layer) =>
       new THREE.ShaderMaterial({
+        defines: lite ? { FBM_OCTAVES: 3, LITE: 1 } : {},
         uniforms: { ...this.uniforms, uLayer: { value: layer } },
         vertexShader: /* glsl */ `
           varying vec3 vWorld;
@@ -48,10 +49,19 @@ export class CloudSea {
             vec2 p = vWorld.xz + vec2(uTime * 1.5, -uTravel * (uLayer > 0.5 ? 1.0 : 1.0));
             if (uLayer > 0.5) p = p * 1.6 + 400.0;
             float d = dens(p);
+            #ifdef LITE
+            // One density lookup: slope from screen-space derivatives (world xz).
+            vec2 px = dFdx(p), py = dFdy(p);
+            float ddx = dFdx(d), ddy = dFdy(d);
+            float det = px.x * py.y - px.y * py.x;
+            vec2 grad = abs(det) > 1e-6 ? vec2(ddx * py.y - ddy * px.y, ddy * px.x - ddx * py.x) / det : vec2(0.0);
+            vec3 n = normalize(vec3(-grad.x * 84.0, 1.0, -grad.y * 84.0));
+            #else
             float e = 6.0;
             float dx = dens(p + vec2(e, 0.0)) - d;
             float dz = dens(p + vec2(0.0, e)) - d;
             vec3 n = normalize(vec3(-dx * 14.0, 1.0, -dz * 14.0));
+            #endif
             float diff = clamp(dot(n, normalize(uSunDir + vec3(0.0, 0.35, 0.0))), 0.0, 1.0);
             vec3 col = mix(uDeep, uTop, d);
             col += uSunColor * diff * d * 0.08;
@@ -132,7 +142,7 @@ export class CloudSea {
 }
 
 export class CloudPuffs {
-  constructor(count) {
+  constructor(count, { lite = false } = {}) {
     const base = new THREE.PlaneGeometry(1, 1);
     const geo = new THREE.InstancedBufferGeometry();
     geo.index = base.index;
@@ -158,6 +168,7 @@ export class CloudPuffs {
     this.base = base;
 
     this.material = new THREE.ShaderMaterial({
+      defines: lite ? { FBM_OCTAVES: 3 } : {},
       uniforms: {
         uTravel: { value: 0 },
         uTime: { value: 0 },
