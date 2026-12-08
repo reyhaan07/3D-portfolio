@@ -99,6 +99,9 @@ a {
   inset: 0;
   width: 100%;
   height: 100%;
+  /* Large-viewport height: the canvas keeps one size while a mobile URL bar
+     slides in and out, so scrolling never forces the renderer to resize. */
+  height: 100lvh;
   display: block;
   opacity: 0;
   transition: opacity 1.6s var(--ease);
@@ -493,6 +496,10 @@ body.is-ready .hud {
 main {
   position: relative;
   z-index: 4;
+  /* The hero's soft halo reaches past the screen edge on phones; without this
+     the page gains a sideways scroll and mobile browsers zoom out to fit it. */
+  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .section {
@@ -1508,4 +1515,22 @@ body.is-steering { user-select: none; -webkit-user-select: none; }
   .hud.is-burner .hud__corners,
   .hero__title.is-in,
   [data-reveal].is-in .timeline li::before { animation: none !important; }
+}
+
+/* ── Touch screens: no live blur behind panels ─────────────────────────────
+   backdrop-filter has to re-blur the animated 3D canvas behind every panel on
+   every frame, which phone GPUs pay for on top of the scene itself. Slightly
+   denser panels keep the text just as readable. */
+@media (hover: none) and (pointer: coarse) {
+  .btn,
+  .panel,
+  .mission,
+  .dock {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .panel,
+  .mission { --panel: rgba(5, 8, 12, 0.84); }
+  .btn:not(.btn--primary) { background: rgba(8, 12, 18, 0.82); }
+  .dock { background: rgba(6, 9, 14, 0.86); }
 }

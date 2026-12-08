@@ -1,6 +1,10 @@
 // Shared GLSL snippets.
 
+// FBM_OCTAVES can be lowered per material (defines) for cheaper mobile shading.
 export const NOISE = /* glsl */ `
+#ifndef FBM_OCTAVES
+#define FBM_OCTAVES 5
+#endif
 float hash11(float p) { p = fract(p * .1031); p *= p + 33.33; p *= p + p; return fract(p); }
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float hash13(vec3 p3) { p3 = fract(p3 * .1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
@@ -23,7 +27,10 @@ float vnoise3(vec3 p) {
 float fbm(vec2 p) {
   float v = 0.0, a = 0.5;
   mat2 r = mat2(0.8, -0.6, 0.6, 0.8);
-  for (int i = 0; i < 5; i++) { v += a * vnoise(p); p = r * p * 2.03 + 11.7; a *= 0.5; }
+  for (int i = 0; i < FBM_OCTAVES; i++) { v += a * vnoise(p); p = r * p * 2.03 + 11.7; a *= 0.5; }
+  #if FBM_OCTAVES < 5
+  v += a - 0.015625; // mean of the skipped octaves, so thresholds tuned for 5 still hold
+  #endif
   return v;
 }
 

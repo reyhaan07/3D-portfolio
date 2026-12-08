@@ -168,6 +168,14 @@ export class Pipeline {
     return this.lens?.material.uniforms ?? null;
   }
 
+  /** Drops the depth-of-field / heat-haze pass (adaptive quality). */
+  removeLens() {
+    if (!this.lens) return;
+    this.composer.removePass(this.lens);
+    this.lens.dispose();
+    this.lens = null;
+  }
+
   setSize(w, h, pixelRatio) {
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(w, h);

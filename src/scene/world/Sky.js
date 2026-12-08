@@ -5,8 +5,9 @@ import { NOISE } from '../glsl.js';
 // below the horizon, forward scattering around the sun, faint stars and high
 // cirrus. Also used to build the environment map for reflections.
 
-export function createSkyMaterial() {
+export function createSkyMaterial({ lite = false } = {}) {
   return new THREE.ShaderMaterial({
+    defines: lite ? { FBM_OCTAVES: 3 } : {},
     uniforms: {
       uZenith: { value: new THREE.Color(0.0012, 0.0022, 0.0055) },
       uHorizon: { value: new THREE.Color(0.02, 0.028, 0.045) },
@@ -69,8 +70,8 @@ export function createSkyMaterial() {
 }
 
 export class Sky {
-  constructor() {
-    this.material = createSkyMaterial();
+  constructor({ lite = false } = {}) {
+    this.material = createSkyMaterial({ lite });
     this.geometry = new THREE.SphereGeometry(900, 48, 24);
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.frustumCulled = false;

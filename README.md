@@ -69,7 +69,7 @@ background → 3D environment → fighter jet → atmospheric effects → HUD �
 ```
 src/
   main.js                 boot sequence, scroll → flight progress, lazy-loads the 3D scene
-  quality.js              device/GPU detection → high / medium / low / static
+  quality.js              device/GPU detection → high / medium / mobile / low / static
   config.js               aircraft model settings (swap in your own .glb here)
   styles.css              HUD + layout
   ui/hud.js               compass, altitude/speed tapes, lock-on reticle, manoeuvre alerts
@@ -111,14 +111,20 @@ scripts/
 - Quality tiers are chosen from the GPU, CPU cores, memory, screen size and
   Save-Data. Each tier scales pixel ratio, shadows, particle and cloud counts, depth
   of field, heat haze and bloom.
-- Adaptive quality: if the frame rate stays low, the pixel ratio drops first, then
-  effects, then a whole tier.
+- Phones and tablets get the `mobile` tier: no post-processing, so the GPU's own
+  antialiasing applies and there is no film grain; a sharper pixel ratio (up to
+  1.5); no shadow pass; cheaper sky and cloud noise. Panels skip the live
+  backdrop blur on touch screens, and the canvas keeps one size while the mobile
+  URL bar slides in and out.
+- Adaptive quality: while the frame rate stays below 40 fps, the page sheds one
+  thing at a time: shadows, then the lens pass, then resolution down to a
+  per-tier floor, then a whole tier.
 - Rendering pauses when the tab is hidden. All GPU resources are disposed on
   `pagehide`, and a lost WebGL context falls back gracefully.
 - No textures are downloaded. The skin detail, clouds, sky and radar are procedural
   shaders.
 
-Force a tier for testing: `?quality=high`, `?quality=medium`, `?quality=low` or
+Force a tier for testing: `?quality=high`, `?quality=medium`, `?quality=mobile`, `?quality=low` or
 `?quality=static`.
 
 ## Fallback

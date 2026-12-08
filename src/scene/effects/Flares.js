@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 
 // Countermeasure flares: burning magnesium pellets ejected from the belly that
-// arc away on drag-decelerated ballistic paths, each leaving a smoke trail, with
-// a flickering light that washes over the airframe. Everything lives in flight-
-// frame space, where still air streams toward +Z at the current airspeed.
+// arc away on drag-decelerated ballistic paths, each leaving a smoke trail. Their
+// flickering glow (glow, glowCentre) is applied to one of the scene's existing
+// lights by the caller. Everything lives in flight-frame space, where still air
+// streams toward +Z at the current airspeed.
 
 const vertex = /* glsl */ `
 attribute float aSize;
@@ -116,8 +117,8 @@ export class Flares {
     this.flares.points.renderOrder = 12;
     this.smoke.points.renderOrder = 7;
     this.group.add(this.smoke.points, this.flares.points);
-    this.light = new THREE.PointLight(0xffa860, 0, 26, 1.6);
-    this.group.add(this.light);
+    this.glow = 0; // 0 → ~1 while flares burn
+    this.glowCentre = new THREE.Vector3();
     this.queue = [];
     this.puffClock = new Float32Array(48);
     this._p = new THREE.Vector3();
@@ -231,12 +232,12 @@ export class Flares {
     }
     S.flush();
 
-    // Flickering light at the centre of the burning flares.
+    // Flickering glow centred on the burning flares.
     if (lit) {
-      this.light.position.copy(centre.multiplyScalar(1 / lit));
-      this.light.intensity = Math.min(lit, 6) * 14 * (0.8 + 0.2 * Math.sin(time * 61));
+      this.glowCentre.copy(centre.multiplyScalar(1 / lit));
+      this.glow = (Math.min(lit, 6) / 6) * (0.8 + 0.2 * Math.sin(time * 61));
     } else {
-      this.light.intensity = 0;
+      this.glow = 0;
     }
   }
 
