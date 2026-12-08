@@ -13,6 +13,25 @@ you scroll, turning the whole page into one continuous flight.
 | Training | A top-down view over a sweeping radar and flight-training scope |
 | Contact  | The jet homes in on a comms beacon at first light |
 
+## Fly it
+
+The jet is interactive. Everything below also works without a keyboard via the
+control dock at the bottom of the screen.
+
+| Input | Action |
+|-------|--------|
+| Move the pointer | The jet drifts toward it |
+| Drag on open sky, or `W` `A` `S` `D` | Steer harder |
+| Click / tap open sky, or `R` | Barrel roll |
+| Click the jet (the reticle locks on), or `F` | Release flares |
+| `B` | Afterburner: the jet surges ahead, the world streams past faster |
+| `M` | Synthesised engine sound (off by default) |
+
+The page itself animates too: a HUD cursor, radar pings on click, sector sweeps
+when you change section, 3D tilt with glare on cards, magnetic buttons, a typed
+tagline, staggered lists and a self-drawing timeline. With
+`prefers-reduced-motion` the decorative motion is switched off.
+
 ## Quick start
 
 ```bash
@@ -24,6 +43,13 @@ npm run preview
 
 The build uses a relative base (`./`), so `dist/` works on GitHub Pages, Netlify,
 Vercel or any sub-path without extra configuration.
+
+### GitHub Pages
+
+`.github/workflows/deploy.yml` builds and publishes the site on every push to the
+default branch. Turn it on once under **Settings → Pages → Build and deployment →
+Source: GitHub Actions**; the site is then served at
+`https://<user>.github.io/<repo>/`.
 
 ## Editing content
 
@@ -46,12 +72,14 @@ src/
   quality.js              device/GPU detection → high / medium / low / static
   config.js               aircraft model settings (swap in your own .glb here)
   styles.css              HUD + layout
-  ui/hud.js               compass, altitude/speed tapes, lock-on reticle that tracks the jet
+  ui/hud.js               compass, altitude/speed tapes, lock-on reticle, manoeuvre alerts
+  ui/interact.js          steering, manoeuvres, HUD cursor, pings, card tilt, typed text
+  ui/audio.js             synthesised engine sound (opt-in)
   scene/
     Experience.js         renderer, flight simulation, cinematic camera, lights, adaptive quality
     shots.js              one camera/flight/environment preset per section, blended by scroll
-    aircraft/             procedural jet, panel-line skin shader, glTF loader
-    effects/              afterburner plumes, exhaust particles, wingtip vortices
+    aircraft/             procedural jet, skin shader (panel layout, decals, camo), livery, glTF loader
+    effects/              afterburner plumes, exhaust particles, wingtip vortices, flares
     world/                sky, cloud sea + volumetric-style cloud billboards, dust,
                           hangar, mission gates, radar, comms beacon
     post/Pipeline.js      depth of field + heat haze, bloom, ACES tone mapping, grade/grain

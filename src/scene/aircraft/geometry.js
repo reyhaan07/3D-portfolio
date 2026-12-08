@@ -29,15 +29,40 @@ function hermite(stations, key, z) {
 
 const spow = (v, e) => Math.sign(v) * Math.pow(Math.abs(v), e);
 
+const withDefaults = (stations) => stations.map((s) => ({ chine: 0, ...s }));
+
+/** Interpolated cross-section parameters at a given z. */
+export function sectionAt(stations, z) {
+  const st = withDefaults(stations);
+  const out = {};
+  for (const key of ['w', 'ht', 'hb', 'y', 'n', 'chine']) out[key] = hermite(st, key, z);
+  return out;
+}
+
+/** Height of the upper surface of a lofted body at (x, z). */
+export function topAt(stations, x, z) {
+  const { w, ht, y, n } = sectionAt(stations, z);
+  const e = 2 / n;
+  const c = Math.min(1, Math.abs(x) / Math.max(w, 1e-4)) ** (1 / e);
+  const s = Math.sqrt(Math.max(0, 1 - c * c));
+  return y + ht * Math.pow(s, e);
+}
+
 /**
  * Sweeps a superellipse cross-section along Z.
- * station: { z, w (half width), ht (half height above), hb (below), y (center), n (exponent) }
+ * station: { z, w (half width), ht (half height above), hb (below), y (center), n (exponent),
+ *            chine (optional: sharp side ridge, as a fraction of w) }
+ * The upper and lower halves are separate strips, so a chine gets a crisp crease.
  */
 export function loft(stations, { radial = 48, rings = 90, capEnd = false, capStart = false } = {}) {
+  stations = withDefaults(stations);
   const positions = [];
   const indices = [];
   const z0 = stations[0].z;
   const z1 = stations[stations.length - 1].z;
+  const half = radial / 2;
+  const strip = half + 1;
+  const perRing = strip * 2;
 
   for (let r = 0; r < rings; r++) {
     // Denser sampling near the nose where curvature is highest.
@@ -48,38 +73,48 @@ export function loft(stations, { radial = 48, rings = 90, capEnd = false, capSta
     const hb = Math.max(0.004, hermite(stations, 'hb', z));
     const y = hermite(stations, 'y', z);
     const ne = hermite(stations, 'n', z);
+    const chine = Math.max(0, hermite(stations, 'chine', z));
     const e = 2 / ne;
-    for (let k = 0; k < radial; k++) {
-      const th = (k / radial) * Math.PI * 2;
-      const c = Math.cos(th);
-      const s = Math.sin(th);
-      positions.push(w * spow(c, e), y + (s >= 0 ? ht : hb) * spow(s, e), z);
+    for (let side = 0; side < 2; side++) {
+      for (let k = 0; k <= half; k++) {
+        const th = ((side * half + k) / radial) * Math.PI * 2;
+        const c = Math.cos(th);
+        const s = side === 0 ? Math.abs(Math.sin(th)) : -Math.abs(Math.sin(th));
+        let x = w * spow(c, e);
+        // Chine: a ridge that peaks exactly at the side, giving a knife-edge.
+        x += Math.sign(c) * chine * w * Math.max(0, 1 - Math.abs(s) / 0.6) ** 2;
+        positions.push(x, y + (s >= 0 ? ht : hb) * spow(s, e), z);
+      }
     }
   }
   for (let r = 0; r < rings - 1; r++) {
-    for (let k = 0; k < radial; k++) {
-      const a = r * radial + k;
-      const b = r * radial + ((k + 1) % radial);
-      const c = a + radial;
-      const d = b + radial;
-      indices.push(a, b, c, b, d, c);
+    for (let side = 0; side < 2; side++) {
+      for (let k = 0; k < half; k++) {
+        const a = r * perRing + side * strip + k;
+        const b = a + 1;
+        const c = a + perRing;
+        const d = b + perRing;
+        indices.push(a, b, c, b, d, c);
+      }
     }
   }
   const addCap = (ring, flip) => {
     let cx = 0;
     let cy = 0;
-    const base = ring * radial;
-    for (let k = 0; k < radial; k++) {
+    const base = ring * perRing;
+    for (let k = 0; k < perRing; k++) {
       cx += positions[(base + k) * 3];
       cy += positions[(base + k) * 3 + 1];
     }
     const center = positions.length / 3;
-    positions.push(cx / radial, cy / radial, positions[base * 3 + 2]);
-    for (let k = 0; k < radial; k++) {
-      const a = base + k;
-      const b = base + ((k + 1) % radial);
-      if (flip) indices.push(center, b, a);
-      else indices.push(center, a, b);
+    positions.push(cx / perRing, cy / perRing, positions[base * 3 + 2]);
+    for (let side = 0; side < 2; side++) {
+      for (let k = 0; k < half; k++) {
+        const a = base + side * strip + k;
+        const b = a + 1;
+        if (flip) indices.push(center, b, a);
+        else indices.push(center, a, b);
+      }
     }
   };
   if (capEnd) addCap(rings - 1, false);
@@ -89,6 +124,7 @@ export function loft(stations, { radial = 48, rings = 90, capEnd = false, capSta
   g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   g.setIndex(indices);
   g.computeVertexNormals();
+  g.userData.ringSize = perRing;
   return g;
 }
 
@@ -112,6 +148,7 @@ export function liftingSurface({
   mirror = false,
 }) {
   const positions = [];
+  const surf = [];
   const indices = [];
   const cols = chordSegments + 1;
   const rows = spanSegments + 1;
@@ -131,6 +168,7 @@ export function liftingSurface({
         const c = 0.5 - 0.5 * Math.cos((j / chordSegments) * Math.PI); // cosine spacing
         const yt = naca(c, th) * chord * side;
         positions.push(le.x, le.y + yt, le.z + c * chord);
+        surf.push(s, c); // span fraction (root → tip), chord fraction (LE → TE)
       }
     }
   }
@@ -173,15 +211,45 @@ export function liftingSurface({
 
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('surf', new THREE.Float32BufferAttribute(surf, 2));
   g.setIndex(indices);
   g.computeVertexNormals();
   return g;
 }
 
-/** Strips everything but position/normal so geometries can be merged. */
+/**
+ * Labels a geometry with a part id (read by the skin shader to choose its panel
+ * layout) and makes sure it carries a `surf` attribute so parts can be merged.
+ */
+export function tag(geometry, part) {
+  const n = geometry.attributes.position.count;
+  if (!geometry.attributes.surf) geometry.setAttribute('surf', new THREE.Float32BufferAttribute(new Float32Array(n * 2), 2));
+  geometry.setAttribute('part', new THREE.Float32BufferAttribute(new Float32Array(n).fill(part), 1));
+  return geometry;
+}
+
+const KEEP = new Set(['position', 'normal', 'surf', 'part']);
+
+/** Strips everything but the attributes the skin shader uses so geometries can be merged. */
 export function clean(geometry) {
   for (const name of Object.keys(geometry.attributes)) {
-    if (name !== 'position' && name !== 'normal') geometry.deleteAttribute(name);
+    if (!KEEP.has(name)) geometry.deleteAttribute(name);
   }
+  return geometry;
+}
+
+/**
+ * Rakes the open front of a lofted duct: shifts vertices along Z in proportion
+ * to their X/Y offset, fading out over `depth` units, so the mouth is swept.
+ */
+export function rake(geometry, { zFront, x0 = 0, y0 = 0, kx = 0, ky = 0, depth = 1 }) {
+  const p = geometry.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const z = p.getZ(i);
+    const f = Math.max(0, 1 - (z - zFront) / depth);
+    p.setZ(i, z + f * (kx * (p.getX(i) - x0) + ky * (p.getY(i) - y0)));
+  }
+  p.needsUpdate = true;
+  geometry.computeVertexNormals();
   return geometry;
 }

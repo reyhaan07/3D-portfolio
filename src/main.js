@@ -1,10 +1,13 @@
 import './styles.css';
 import { detectQuality } from './quality.js';
 import { createHud } from './ui/hud.js';
+import { createInteractions } from './ui/interact.js';
+import { createEngineAudio } from './ui/audio.js';
 
 const body = document.body;
 const canvas = document.getElementById('scene');
 const hud = createHud();
+const audio = createEngineAudio();
 let experience = null;
 let scroll = 0;
 
@@ -66,7 +69,8 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 function scramble(el) {
   if (reduced || el.dataset.scrambled) return;
   el.dataset.scrambled = '1';
-  const final = el.textContent;
+  el.dataset.scrambling = '1';
+  const final = (el.dataset.final ??= el.textContent);
   let frame = 0;
   const total = 26;
   const tick = () => {
@@ -78,10 +82,19 @@ function scramble(el) {
       })
       .join('');
     if (frame < total) requestAnimationFrame(tick);
-    else el.textContent = final;
+    else {
+      el.textContent = final;
+      delete el.dataset.scrambling;
+    }
   };
   tick();
 }
+function rescramble(el) {
+  if (el.dataset.scrambling || !el.dataset.scrambled) return;
+  delete el.dataset.scrambled;
+  scramble(el);
+}
+const interactions = createInteractions({ getExperience: () => experience, hud, audio, reduced, rescramble });
 const io = new IntersectionObserver(
   (entries) => {
     for (const e of entries) {
@@ -89,6 +102,7 @@ const io = new IntersectionObserver(
       e.target.classList.add('is-in');
       const titles = e.target.matches('[data-scramble]') ? [e.target] : e.target.querySelectorAll('[data-scramble]');
       titles.forEach(scramble);
+      interactions.onReveal(e.target);
       io.unobserve(e.target);
     }
   },
@@ -107,16 +121,6 @@ function revealVisible() {
 }
 
 document.querySelectorAll('[data-year]').forEach((el) => (el.textContent = new Date().getFullYear()));
-
-// ── Pointer → subtle camera parallax ───────────────────────────────────────
-addEventListener(
-  'pointermove',
-  (e) => {
-    if (e.pointerType === 'touch') return;
-    experience?.setPointer((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1);
-  },
-  { passive: true },
-);
 
 // ── 3D experience ──────────────────────────────────────────────────────────
 function useFallback(reason) {
@@ -152,7 +156,10 @@ async function launch() {
     experience = new Experience(canvas, {
       tier,
       reducedMotion,
-      onTelemetry: (t) => hud.update(t),
+      onTelemetry: (t) => {
+        hud.update(t);
+        audio.update(t);
+      },
       onFatal: (why) => useFallback(why),
     });
     await experience.init();
